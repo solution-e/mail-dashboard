@@ -1,4 +1,3 @@
-//app\page.tsx
 'use client';
 
 import { signIn, signOut, useSession } from "next-auth/react";
@@ -11,7 +10,7 @@ const ReactQuill = dynamic(() => import('react-quill-new'), {
 });
 import 'react-quill-new/dist/quill.snow.css';
 
-const ROOT_FOLDER_ID = '1OPtn6zRyIGNIK5shU-Yfor8dOq5vk_wj';
+const ROOT_FOLDER_ID = '1OPtn6zRyIGNIK5shU-Yfor8dOq5vk_wj'; // 본인 폴더 ID 유지
 
 export default function MailFlowDashboard() {
   const { data: session } = useSession();
@@ -25,9 +24,11 @@ export default function MailFlowDashboard() {
   const [folderHistory, setFolderHistory] = useState<string[]>([]);
   
   const [subject, setSubject] = useState("");
+  const [ccAddress, setCcAddress] = useState(""); // ✅ [추가] 참조 주소 상태
   const [content, setContent] = useState("");
   const [isSending, setIsSending] = useState(false);
 
+  // 파일 목록 가져오기
   const fetchFiles = (folderId: string) => {
     fetch(`/api/drive/files?folderId=${folderId}`)
       .then(res => res.json())
@@ -39,9 +40,6 @@ export default function MailFlowDashboard() {
     if (session) {
       fetch('/api/sheets').then(res => res.json()).then(data => setCustomers(Array.isArray(data) ? data : []));
       fetchFiles(currentFolderId);
-      fetch('/api/mail/settings').then(res => res.json()).then(data => {
-        if (data.signature) setContent(`<br><br>--<br>${data.signature}`);
-      });
     }
   }, [session]);
 
@@ -68,14 +66,13 @@ export default function MailFlowDashboard() {
   };
 
   const handleBulkSend = async () => {
-    // ✅ 서버가 기대하는 [name, email, company, status, realIdx] 구조로 데이터 재구성
     const targets = customers.slice(1)
       .map((row, i) => [
         row[0] || "",        // name
         row[1] || "",        // email
-        row[2] || "",        // company (시트에 회사명 열이 없으면 "")
+        row[2] || "",        // company
         row[3] || "대기",     // status
-        i + 2                // realIdx (시트 행 번호)
+        i + 2                // realIdx
       ])
       .filter((person, i) => selectedCustomerIdxs.includes(i) && person[3] !== '완료');
 
@@ -83,10 +80,18 @@ export default function MailFlowDashboard() {
     if (!confirm(`${targets.length}명에게 메일을 발송할까요?`)) return;
 
     setIsSending(true);
+    
+    // ✅ [수정] ccAddress를 함께 전송
     const res = await fetch('/api/send-bulk', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ subject, htmlContent: content, attachmentIds: selectedFileIds, recipients: targets })
+      body: JSON.stringify({ 
+        subject, 
+        htmlContent: content, 
+        attachmentIds: selectedFileIds, 
+        recipients: targets,
+        ccAddress: ccAddress 
+      })
     });
 
     if (res.ok) { 
@@ -108,10 +113,29 @@ export default function MailFlowDashboard() {
           <h1 className="text-2xl font-black text-blue-600 italic">MailFlow Pro</h1>
           <button onClick={() => signOut()} className="text-gray-400 text-sm underline">로그아웃</button>
         </header>
+        
         <div className="space-y-4 mb-10">
-          <input className="w-full text-xl p-2 border-b font-bold outline-none"  value={subject} onChange={e => setSubject(e.target.value)} />
-          <div className="h-80 mb-14"><ReactQuill theme="snow" value={content} onChange={setContent} className="h-full" placeholder="{{회사명}} {{성함}} 입력시 자동치환" /></div>
+          {/* 제목 입력 */}
+          <input 
+            className="w-full text-xl p-2 border-b font-bold outline-none" 
+            placeholder="메일 제목을 입력하세요"
+            value={subject} 
+            onChange={e => setSubject(e.target.value)} 
+          />
+          
+          {/* ✅ [추가] 참조(CC) 입력칸 (제목 바로 아래) */}
+          <input 
+            className="w-full text-sm p-2 border-b text-gray-600 outline-none focus:border-blue-500" 
+            placeholder="참조 (CC) - 여러 명일 경우 콤마(,)로 구분 (예: boss@company.com)"
+            value={ccAddress} 
+            onChange={e => setCcAddress(e.target.value)} 
+          />
+
+          <div className="h-80 mb-14">
+            <ReactQuill theme="snow" value={content} onChange={setContent} className="h-full" placeholder="{{회사명}} {{성함}} 입력시 자동치환" />
+          </div>
         </div>
+
         <div className="border rounded-xl overflow-hidden shadow-sm">
           <table className="w-full text-left">
             <thead className="bg-gray-50 border-b">
@@ -147,7 +171,6 @@ export default function MailFlowDashboard() {
           )}
         </div>
         <div className="space-y-3">
-          {/* ✅ 에러 방지를 위해 Array.isArray 체크 추가 */}
           {(Array.isArray(driveFiles) ? driveFiles : []).map((f) => {
             const isFolder = f.mimeType === 'application/vnd.google-apps.folder';
             return (

@@ -6,7 +6,8 @@ export async function POST(req: Request) {
   const session: any = await getServerSession(authOptions);
   if (!session) return Response.json({ error: "인증 세션이 만료되었습니다." }, { status: 401 });
 
-  const { subject, htmlContent, attachmentIds, recipients } = await req.json();
+  // ✅ [수정] ccAddress를 프론트엔드에서 받아옵니다.
+  const { subject, htmlContent, attachmentIds, recipients, ccAddress } = await req.json();
   
   const auth = new google.auth.OAuth2(
     process.env.GOOGLE_CLIENT_ID,
@@ -41,48 +42,27 @@ export async function POST(req: Request) {
         const [name, email, company, status, realIdx] = person;
         if (!realIdx) continue;
 
-        // ---------------------------------------------------------
-        // [ReactQuill HTML 처리]
-        // ---------------------------------------------------------
+        // HTML 본문 처리
         let formattedBody = htmlContent || "";
-
-        // 1. 템플릿 변수 치환
         formattedBody = formattedBody
           .replace(/{{성함}}/g, name || "")
-          .replace(/{{회사명}}/g, company || "");
+          .replace(/{{회사명}}/g, company || "")
+          .replace(/<p><br><\/p>/g, '<p>&nbsp;</p>')
+          .replace(/<p>\s*<\/p>/g, '<p>&nbsp;</p>');
 
-        // 2. ReactQuill의 빈 <p> 태그 처리 (개행 표현용)
-        formattedBody = formattedBody
-          .replace(/<p><br><\/p>/g, '<p>&nbsp;</p>')  // 빈 줄 유지
-          .replace(/<p>\s*<\/p>/g, '<p>&nbsp;</p>');   // 공백만 있는 p도 유지
-
-        // 3. HTML 조립
         const styledHtml = `
           <!DOCTYPE html>
           <html>
             <head>
               <meta charset="UTF-8">
               <style>
-                body { 
-                  margin: 0; 
-                  padding: 0; 
-                  font-family: 'Malgun Gothic', 'Apple SD Gothic Neo', sans-serif; 
-                  font-size: 14px; 
-                  line-height: 1.6;
-                  color: #000000;
-                }
-                .mail-content p {
-                  margin: 0 0 10px 0;  /* p 태그 간격 */
-                }
-                .mail-content p:last-child {
-                  margin-bottom: 0;
-                }
+                body { margin: 0; padding: 0; font-family: 'Malgun Gothic', 'Apple SD Gothic Neo', sans-serif; font-size: 14px; line-height: 1.6; color: #000000; }
+                .mail-content p { margin: 0 0 10px 0; }
+                .mail-content p:last-child { margin-bottom: 0; }
               </style>
             </head>
             <body>
-              <div class="mail-content">
-                ${formattedBody}
-              </div>
+              <div class="mail-content">${formattedBody}</div>
             </body>
           </html>
         `;
@@ -90,17 +70,31 @@ export async function POST(req: Request) {
         const finalSubject = subject.replace(/{{성함}}/g, name || "");
         const boundary = "unique_boundary_separator_403";
         
-        // 발신자 정보 설정
         const senderName = session.user?.name || "보내는 사람"; 
         const senderEmail = session.user?.email || "";
-        const encodedSenderName = Buffer.from(senderName).toString('base64');
+        const encodedSenderName = `=?utf-8?B?${Buffer.from(senderName).toString('base64')}?=`;
+        const encodedSubject = `=?utf-8?B?${Buffer.from(finalSubject).toString('base64')}?=`;
 
-        let parts = [
-          `From: =?utf-8?B?${encodedSenderName}?= <${senderEmail}>`,
-          `To: ${email}`,
-          `Subject: =?utf-8?B?${Buffer.from(finalSubject).toString('base64')}?=`,
+        // ✅ [핵심 수정] 헤더 조립 시 CC가 있으면 추가합니다.
+        let headers = [
+          `From: ${encodedSenderName} <${senderEmail}>`,
+          `To: ${email}`
+        ];
+
+        // CC가 입력되어 있다면 헤더에 추가
+        if (ccAddress && ccAddress.trim() !== "") {
+          headers.push(`Cc: ${ccAddress}`);
+        }
+
+        headers.push(
+          `Subject: ${encodedSubject}`,
           `Content-Type: multipart/mixed; boundary=${boundary}`,
-          ``,
+          ``
+        );
+
+        // 본문 파트 시작
+        let parts = [
+          ...headers,
           `--${boundary}`,
           `Content-Type: text/html; charset=utf-8`,
           `Content-Transfer-Encoding: base64`,
@@ -109,6 +103,7 @@ export async function POST(req: Request) {
           ``
         ];
 
+        // 첨부파일 추가
         attachments.forEach(file => {
           parts.push(
             `--${boundary}`,
